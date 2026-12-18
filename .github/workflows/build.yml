@@ -1,0 +1,60 @@
+name: Build A9 camera firmware
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build.yml']
+permissions: {}
+jobs:
+  firmware:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Fetch pinned camera, OpenBeken and SDK sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          fetch_source() {
+            git init -q "$1"
+            git -C "$1" remote add origin "https://github.com/$2.git"
+            git -C "$1" fetch -q --depth=1 origin "$3"
+            git -C "$1" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$3"
+          }
+          fetch_source camera pingwiner/bk7252n-camera 4bdac263920d1c1966a483927c47226870fad9d3
+          fetch_source obk openshwprojects/OpenBK7231T_App 168cba55ea932b2393c86ebf9eeb1f5e665396d7
+          git -C obk submodule update --init --depth 1 libraries/berry
+          fetch_source obk/sdk/beken_freertos_sdk NonPIayerCharacter/beken_freertos_sdk f5a64d4cda03bac6d885f4f30c27bbd3435c5e3a
+          for src in camera obk obk/libraries/berry obk/sdk/beken_freertos_sdk; do
+            echo "$src $(git -C "$src" rev-parse HEAD)"
+          done | tee sources.txt
+      - name: Compile OpenBK7252N with GC0329 support
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh camera/openbk-port/build_camera_fw.sh "$PWD/obk" 1.5.6 "$PWD/images"
+      - name: Check image sizes and generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd images
+          uart=OpenBK7252N_1.5.6_crc.bin
+          ota=OpenBK7252N_1.5.6.rbl
+          wc -c "$uart" "$ota"
+          test "$(stat -c %s "$uart")" -eq "$((0x121000))"
+          test -s "$ota"
+          test "$(stat -c %s "$ota")" -le "$((0xae000))"
+          cp ../sources.txt .
+          sha256sum "$uart" "$ota" | tee SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Save UART and OTA images
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: A9-BK7252N-GC0329-1.5.6
+          path: |
+            images/OpenBK7252N_1.5.6_crc.bin
+            images/OpenBK7252N_1.5.6.rbl
+            images/SHA256SUMS
+            images/sources.txt
+          if-no-files-found: error
+          retention-days: 30
